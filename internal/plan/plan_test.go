@@ -224,3 +224,11 @@ func TestCapacityBudgetsByRequiredType(t *testing.T) {
 		t.Fatalf("without a default type: %v, want l=5", m)
 	}
 }
+
+func TestWorkers(t *testing.T) {
+	for p, want := range map[int]int{0: 0, 1: 1, 2: 2, 3: 2, 4: 2, 5: 3, 9: 3, 10: 4, 432: 21, 65536: 256, 65537: 257} {
+		if got := Workers(p); got != want {
+			t.Errorf("Workers(%d) = %d, want %d", p, got, want)
+		}
+	}
+}

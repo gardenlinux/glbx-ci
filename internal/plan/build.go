@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -157,7 +158,7 @@ func Build(cfg *Config, graphs map[string]*glbx.Graph) (*Plan, []string, error) 
 	for _, r := range cfg.Runners {
 		rt := r
 		rt.Capacity = Capacity(p.Targets, rt.Arch, rt.Label, rt.Label != "" && !hasDefault[rt.Arch])
-		rt.Matrix = rt.Capacity
+		rt.Matrix = Workers(rt.Capacity)
 		if rt.Matrix > limit {
 			rt.Matrix = limit
 		}
@@ -204,4 +205,25 @@ func (p *Plan) Count() Counts {
 	}
 	c.Residual = c.Targets - c.Cached
 	return c
+}
+
+// Workers is the number of workers provisioned for a runner type of maximum
+// structural parallelism p: ceil(sqrt(p)), before the matrix limit and the
+// type's max. P(r) is only an upper bound on concurrency; the greedy
+// scheduler rarely reaches it for long, and every worker costs a runner
+// start (setup, binary download) even if it is retired almost immediately.
+// The square root keeps small graphs fully parallel (p <= 1 gives p) while
+// growing sublinearly for wide ones.
+func Workers(p int) int {
+	if p <= 0 {
+		return 0
+	}
+	w := int(math.Sqrt(float64(p)))
+	for w*w < p {
+		w++
+	}
+	for w > 1 && (w-1)*(w-1) >= p {
+		w--
+	}
+	return w
 }

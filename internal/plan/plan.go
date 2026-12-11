@@ -64,7 +64,8 @@ type RunnerType struct {
 	Max int `json:"max,omitempty"`
 	// Capacity is P(r), the computed maximum structural concurrency.
 	Capacity int `json:"capacity"`
-	// Matrix is the number of workers to provision: min(P(r), limits).
+	// Matrix is the number of workers to provision: ceil(sqrt(P(r))), capped
+	// by the matrix limit and Max.
 	Matrix int `json:"matrix"`
 }
 
