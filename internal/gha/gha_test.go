@@ -89,7 +89,8 @@ func TestSetup(t *testing.T) {
 	if outs["amd64-count"] != "2" || outs["amd64-matrix"] != "[1,2]" || outs["amd64-runs-on"] != `"ubuntu-latest"` {
 		t.Fatalf("amd64 %q %q %q", outs["amd64-count"], outs["amd64-matrix"], outs["amd64-runs-on"])
 	}
-	if outs["amd64-large-count"] != "2" || outs["amd64-large-runs-on"] != `["self-hosted","big"]` {
+	// amd64 large: only linux requires it -> 1 (unlabeled work is budgeted to the default type).
+	if outs["amd64-large-count"] != "1" || outs["amd64-large-runs-on"] != `["self-hosted","big"]` {
 		t.Fatalf("amd64-large %q %q", outs["amd64-large-count"], outs["amd64-large-runs-on"])
 	}
 	// arm64 large: linux:arm64 is cached -> no mandatory work -> 0.

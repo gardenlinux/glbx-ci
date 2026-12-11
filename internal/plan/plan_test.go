@@ -11,7 +11,7 @@ import (
 )
 
 // bruteWidth computes the maximum antichain by exhaustive search.
-func bruteWidth(ts []Target, arch, label string) int {
+func bruteWidth(ts []Target, arch, label string, inclUnlabeled bool) int {
 	n := len(ts)
 	reach := make([][]bool, n)
 	order, _ := TopoOrder(ts)
@@ -37,7 +37,7 @@ func bruteWidth(ts []Target, arch, label string) int {
 	}
 	var E []int
 	for i := range ts {
-		if !ts[i].Cached && Eligible(&ts[i], arch, label) {
+		if !ts[i].Cached && (ts[i].Arch == "" || ts[i].Arch == arch) && (ts[i].Label == label || (inclUnlabeled && ts[i].Label == "")) {
 			E = append(E, i)
 		}
 	}
@@ -83,8 +83,11 @@ func TestCapacityMatchesBruteForce(t *testing.T) {
 				}
 			}
 		}
-		for _, c := range []struct{ arch, label string }{{"amd64", ""}, {"arm64", ""}, {"amd64", "large"}} {
-			want := bruteWidth(ts, c.arch, c.label)
+		for _, c := range []struct {
+			arch, label string
+			incl        bool
+		}{{"amd64", "", false}, {"arm64", "", false}, {"amd64", "large", false}, {"amd64", "large", true}} {
+			want := bruteWidth(ts, c.arch, c.label, c.incl)
 			if c.label != "" {
 				mandatory := false
 				for _, x := range ts {
@@ -96,7 +99,7 @@ func TestCapacityMatchesBruteForce(t *testing.T) {
 					want = 0
 				}
 			}
-			if got := Capacity(ts, c.arch, c.label); got != want {
+			if got := Capacity(ts, c.arch, c.label, c.incl); got != want {
 				t.Fatalf("iter %d %v: got %d want %d (%+v)", iter, c, got, want, ts)
 			}
 		}
@@ -139,7 +142,7 @@ func TestBuildFromGraphs(t *testing.T) {
 	for _, r := range p.RunnerTypes {
 		mat[r.ID] = r.Matrix
 	}
-	// default: liba only (linux needs label) => 1; large: liba and linux are a chain => 1; arm64 none.
+	// default: liba only (linux needs label) => 1; large: only linux counts => 1; arm64 none.
 	if mat["amd64"] != 1 || mat["amd64-large"] != 1 || mat["arm64"] != 0 {
 		t.Fatalf("%v", mat)
 	}
@@ -189,4 +192,35 @@ func clone(g glbx.Graph, from, to string) *glbx.Graph {
 		out.Edges = append(out.Edges, glbx.Edge{From: re(e.From), To: re(e.To)})
 	}
 	return out
+}
+
+// Specialized runner types are provisioned only for the targets that require
+// them; unlabeled work counts towards the default type of its architecture,
+// or towards the specialized types if the architecture has no default type.
+func TestCapacityBudgetsByRequiredType(t *testing.T) {
+	var nodes []glbx.Node
+	for _, n := range []string{"a", "b", "c", "linux", "linux-rt"} {
+		nodes = append(nodes, glbx.Node{Key: "debian-pkg-build:" + n + ":amd64", ShortName: n, GroupKey: n, Arch: "amd64"})
+	}
+	g := &glbx.Graph{Nodes: nodes}
+	labels := []LabelRule{{Match: "debian-pkg-build:linux*", Label: "large"}}
+	matrix := func(runners []RunnerType) map[string]int {
+		p, _, err := Build(&Config{Arches: []string{"amd64"}, Labels: labels, Runners: runners}, map[string]*glbx.Graph{"amd64": g})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]int{}
+		for _, r := range p.RunnerTypes {
+			m[r.ID] = r.Capacity
+		}
+		return m
+	}
+	m := matrix([]RunnerType{{ID: "d", Arch: "amd64"}, {ID: "l", Arch: "amd64", Label: "large"}})
+	if m["d"] != 3 || m["l"] != 2 {
+		t.Fatalf("with a default type: %v, want d=3 l=2", m)
+	}
+	m = matrix([]RunnerType{{ID: "l", Arch: "amd64", Label: "large"}})
+	if m["l"] != 5 {
+		t.Fatalf("without a default type: %v, want l=5", m)
+	}
 }

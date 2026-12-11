@@ -148,9 +148,15 @@ func Build(cfg *Config, graphs map[string]*glbx.Graph) (*Plan, []string, error) 
 	if limit <= 0 {
 		limit = 256
 	}
+	hasDefault := map[string]bool{}
+	for _, r := range cfg.Runners {
+		if r.Label == "" {
+			hasDefault[r.Arch] = true
+		}
+	}
 	for _, r := range cfg.Runners {
 		rt := r
-		rt.Capacity = Capacity(p.Targets, rt.Arch, rt.Label)
+		rt.Capacity = Capacity(p.Targets, rt.Arch, rt.Label, rt.Label != "" && !hasDefault[rt.Arch])
 		rt.Matrix = rt.Capacity
 		if rt.Matrix > limit {
 			rt.Matrix = limit

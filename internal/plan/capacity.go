@@ -2,16 +2,34 @@ package plan
 
 import "math/bits"
 
+// countsTowards reports whether target t is part of the provisioning budget
+// of runner type (arch, label); see Capacity.
+func countsTowards(t *Target, arch, label string, includeUnlabeled bool) bool {
+	if t.Unschedulable || !(t.Arch == "" || t.Arch == arch) {
+		return false
+	}
+	return t.Label == label || (includeUnlabeled && t.Label == "")
+}
+
 // Capacity computes P(r) for runner type (arch, label): the width of the
-// dependency partial order restricted to the residual targets eligible for r,
-// with reachability evaluated through the whole residual graph. A specialized
-// type without any outstanding mandatory target of its compatible architecture
-// and label gets 0.
+// dependency partial order restricted to the residual targets that count
+// towards r's budget, with reachability evaluated through the whole residual
+// graph.
+//
+// A target counts only towards the runner type it requires: unlabeled
+// targets towards the default (unlabeled) type of their architecture, labeled
+// targets towards the type with that label. A specialized worker may still
+// execute unlabeled work at run time, but it is not provisioned for it. Only
+// when an architecture has no default type do its unlabeled targets count
+// towards that architecture's specialized types instead (includeUnlabeled),
+// since they could otherwise never get a worker. A specialized type without
+// any outstanding mandatory target of its compatible architecture and label
+// gets 0.
 //
 // By Dilworth's theorem the width equals |E| minus a maximum matching in the
 // bipartite graph E_left → E_right with an edge u → v whenever v transitively
 // depends on u (minimum chain cover). The matching uses Hopcroft-Karp.
-func Capacity(ts []Target, arch, label string) int {
+func Capacity(ts []Target, arch, label string, includeUnlabeled bool) int {
 	residual := func(i int) bool { return !ts[i].Cached }
 	if label != "" {
 		mandatory := false
@@ -29,7 +47,7 @@ func Capacity(ts []Target, arch, label string) int {
 	var E []int
 	for i := range ts {
 		eIdx[i] = -1
-		if residual(i) && !ts[i].Unschedulable && Eligible(&ts[i], arch, label) {
+		if residual(i) && countsTowards(&ts[i], arch, label, includeUnlabeled) {
 			eIdx[i] = len(E)
 			E = append(E, i)
 		}
