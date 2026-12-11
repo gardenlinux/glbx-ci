@@ -97,8 +97,14 @@ func main() {
 		if err != nil {
 			fail(1, "frontend token: %v", err)
 		}
-		c := ui.NewClient(*uiURL, uiTok)
-		loop.Publish = func(ctx context.Context, s *snapshot.Snapshot) error { return c.PutSnapshot(ctx, s) }
+		if uiTok == "" {
+			// The frontend is not on the critical path: a failed (optional)
+			// login must not fail the build, it only loses the live view.
+			lg.Warn("no frontend token: no UI snapshots")
+		} else {
+			c := ui.NewClient(*uiURL, uiTok)
+			loop.Publish = func(ctx context.Context, s *snapshot.Snapshot) error { return c.PutSnapshot(ctx, s) }
+		}
 	} else {
 		lg.Warn("no frontend URL configured: no UI snapshots")
 	}

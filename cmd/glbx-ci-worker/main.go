@@ -132,4 +132,3 @@ func generateID(arch, label string) string {
 	}
 	return strings.TrimLeft(id, "-._")
 }
-

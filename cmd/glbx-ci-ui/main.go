@@ -63,6 +63,7 @@ func serve(args []string) error {
 	debug := fs.Bool("debug", false, "debug logging")
 	authOpts := auth.ServiceOptions{Service: "ui"}
 	authOpts.Register(fs)
+	fs.Lookup("signing-key-file").Usage = "file holding the token signing key (created if missing; default <data-dir>/signing.key)"
 	fs.Parse(args)
 	lg := cliutil.Logger(*debug)
 	if authOpts.KeyFile == "" {
