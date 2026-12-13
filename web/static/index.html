@@ -1,13 +1,144 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GLBX · Build viewer</title>
-<link rel="stylesheet" href="viewer.css">
-</head><body>
-<main class="shell"><header class="top"><span class="repo" id="repo"></span><div class="runmeta" id="runmeta"></div></header>
-<section class="summary" aria-label="Build summary"><div class="progress"><div class="bar" id="bar"></div></div><div class="stats" id="stats"></div></section>
-<div class="workspace"><section class="panel"><header class="panelheader"><span class="sel" id="graphSel"></span><div class="tools"><button id="minus" aria-label="Zoom out">−</button><span class="zoom" id="zoomText">100%</span><button id="plus" aria-label="Zoom in">+</button><button id="fit" title="Fit entire graph">Fit</button></div></header><div class="grapharea" id="grapharea"><canvas id="graph" aria-label="Artifact dependency graph. Drag to pan, scroll to zoom, click a node to select it."></canvas><div class="tip" id="tip"></div><div class="placeholder" id="placeholder">No data for this run available yet.</div></div></section>
-<section class="panel"><header class="panelheader"><div class="title" id="listCount">Artifacts</div><div class="listtoolbar"><input id="search" type="search" placeholder="Search artifacts…" aria-label="Search artifacts"><select id="filter" aria-label="Filter by status"><option value="all">All states</option></select><select id="arch" aria-label="Filter by architecture"><option value="all">All arches</option></select><button class="primary nowrap" id="details" disabled>Details &amp; logs</button></div></header><div class="tablewrap" id="tablewrap"><table aria-label="Grouped artifacts"><thead><tr><th>Status</th><th>Group</th><th>Target</th><th>Stages</th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">No artifacts match your filters.</div></div></section></div>
-<footer class="bottom"><span>GLBX CI viewer</span><span><kbd>↑</kbd> <kbd>↓</kbd> select · <kbd>Enter</kbd> details · <kbd>Esc</kbd> clear / close</span></footer></main>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>GLBX · Build viewer</title>
+    <link rel="stylesheet" href="viewer.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="top">
+        <span class="repo" id="repo"></span>
+        <div class="runmeta" id="runmeta"></div>
+      </header>
+      <section class="summary" aria-label="Build summary">
+        <div class="progress"><div class="bar" id="bar"></div></div>
+        <div class="stats" id="stats"></div>
+      </section>
+      <div class="workspace">
+        <section class="panel">
+          <header class="panelheader">
+            <span class="sel" id="graphSel"></span>
+            <div class="tools">
+              <button id="minus" aria-label="Zoom out">−</button>
+              <span class="zoom" id="zoomText">100%</span>
+              <button id="plus" aria-label="Zoom in">+</button>
+              <button id="fit" title="Fit entire graph">Fit</button>
+            </div>
+          </header>
+          <div class="grapharea" id="grapharea">
+            <canvas
+              id="graph"
+              aria-label="Artifact dependency graph. Drag to pan, scroll to zoom, click a node to select it."
+            ></canvas>
+            <div class="tip" id="tip"></div>
+            <div class="placeholder" id="placeholder">No data for this run available yet.</div>
+          </div>
+        </section>
+        <section class="panel">
+          <header class="panelheader">
+            <div class="title" id="listCount">Artifacts</div>
+            <div class="listtoolbar">
+              <input
+                id="search"
+                type="search"
+                placeholder="Search artifacts…"
+                aria-label="Search artifacts"
+              />
+              <select id="filter" aria-label="Filter by status">
+                <option value="all">All states</option>
+              </select>
+              <select id="arch" aria-label="Filter by architecture">
+                <option value="all">All arches</option>
+              </select>
+              <button class="primary nowrap" id="details" disabled>Details &amp; logs</button>
+            </div>
+          </header>
+          <div class="tablewrap" id="tablewrap">
+            <table aria-label="Grouped artifacts">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Group</th>
+                  <th>Target</th>
+                  <th>Stages</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+            <div class="empty" id="empty">No artifacts match your filters.</div>
+          </div>
+        </section>
+      </div>
+      <footer class="bottom">
+        <span>GLBX CI viewer</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> select · <kbd>Enter</kbd> details · <kbd>Esc</kbd> clear / close</span>
+      </footer>
+    </main>
 
-<dialog class="modal" id="modal"><div class="modalhead"><div><div class="muted" style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:5px">Artifact details</div><h2 id="modalName"></h2><div class="mono" id="modalKey"></div></div><button id="close" aria-label="Close details">✕</button></div><div class="modalbody"><div class="metagrid" id="meta"></div><div class="logtoolbar"><div class="logtabs" role="tablist" aria-label="Logs"><button class="logtab active" role="tab" id="tabBuild" data-kind="build" aria-selected="true">Build</button><button class="logtab" role="tab" id="tabRebuild" data-kind="rebuild" aria-selected="false">Rebuild</button></div><div class="logactions"><button id="logTop">Start</button><button id="logEnd">End</button><button id="logDownload">Download JSON</button></div></div><div class="log" id="logViewport" tabindex="0" aria-label="Build log"><div class="lognotice">Loading build log…</div></div><div class="depgrid"><div><div class="sectionlabel" id="predLabel"></div><div class="deplist" id="predList"></div></div><div><div class="sectionlabel" id="succLabel"></div><div class="deplist" id="succList"></div></div></div><div class="modalfoot"><button id="copyKey">Copy artifact key</button><button class="primary" id="close2">Back to graph</button></div></div></dialog>
-<script src="viewer.js"></script>
-</body></html>
+    <dialog class="modal" id="modal">
+      <div class="modalhead">
+        <div>
+          <div
+            class="muted"
+            style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:5px"
+          >
+            Artifact details
+          </div>
+          <h2 id="modalName"></h2>
+          <div class="mono" id="modalKey"></div>
+        </div>
+        <button id="close" aria-label="Close details">✕</button>
+      </div>
+      <div class="modalbody">
+        <div class="metagrid" id="meta"></div>
+        <div class="logtoolbar">
+          <div class="logtabs" role="tablist" aria-label="Logs">
+            <button
+              class="logtab active"
+              role="tab"
+              id="tabBuild"
+              data-kind="build"
+              aria-selected="true"
+            >
+              Build
+            </button>
+            <button
+              class="logtab"
+              role="tab"
+              id="tabRebuild"
+              data-kind="rebuild"
+              aria-selected="false"
+            >
+              Rebuild
+            </button>
+          </div>
+          <div class="logactions">
+            <button id="logTop">Start</button>
+            <button id="logEnd">End</button>
+            <button id="logDownload">Download JSON</button>
+          </div>
+        </div>
+        <div class="log" id="logViewport" tabindex="0" aria-label="Build log">
+          <div class="lognotice">Loading build log…</div>
+        </div>
+        <div class="depgrid">
+          <div>
+            <div class="sectionlabel" id="predLabel"></div>
+            <div class="deplist" id="predList"></div>
+          </div>
+          <div>
+            <div class="sectionlabel" id="succLabel"></div>
+            <div class="deplist" id="succList"></div>
+          </div>
+        </div>
+        <div class="modalfoot">
+          <button id="copyKey">Copy artifact key</button>
+          <button class="primary" id="close2">Back to graph</button>
+        </div>
+      </div>
+    </dialog>
+    <script src="viewer.js"></script>
+  </body>
+</html>
