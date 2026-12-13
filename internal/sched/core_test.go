@@ -385,14 +385,19 @@ func TestAssignmentLost(t *testing.T) {
 	}
 }
 
+// A failed input resolution only loses locality information: the target is
+// still scheduled, and its worker's build reports any real problem.
 func TestInputsUnresolvable(t *testing.T) {
 	f := newFixture(t, []plan.Target{tgt("a", "amd64", ""), tgt("b", "amd64", "", 0)})
+	f.register("w1", "amd64", "", nil)
+	f.core.Reconcile(f.state())
 	for _, i := range f.core.TakeNewlyReady() {
 		f.core.MarkResolving(i)
 		f.core.SetInputs(i, nil, fmt.Errorf("boom"))
 	}
-	if f.state_("a") != Error || f.core.Target("a").Reason != ReasonInputs || f.state_("b") != Blocked {
-		t.Fatal("inputs error")
+	out := f.step(nil)
+	if out["w1"] != "a" || f.state_("b") != Pending {
+		t.Fatalf("assignments %v, b %v", out, f.state_("b"))
 	}
 }
 
