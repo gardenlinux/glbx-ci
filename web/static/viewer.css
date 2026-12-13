@@ -43,3 +43,8 @@ thead th:nth-child(2){width:21%}thead th:nth-child(4){width:248px}.stages{displa
 .depgrid>div{display:flex;flex-direction:column;min-height:0}
 .depgrid .deplist{flex:0 1 auto;min-height:0;max-height:210px}
 .modalfoot{margin-top:12px}
+
+/* Failure classification next to the state, in regular text colour. */
+.meta .statesub{color:var(--text);font-weight:400}
+.detailreason{font-weight:600}
+.detailmsg{font-size:12px;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:clamp(40px,12dvh,180px);overflow:auto}

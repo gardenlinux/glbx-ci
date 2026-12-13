@@ -52,6 +52,8 @@ function applySnapshot(s){
   $('placeholder').classList.remove('show');
   applyFilters();
   if($('modal').open)refreshDetails();
+  // A details card named in the URL opens once its target is known.
+  if(pendingKey){if(openKey(pendingKey))pendingKey='';else if(s.finished)pendingKey=''}
 }
 
 // Run identity: repository, trigger context, commit and run number.
@@ -118,15 +120,24 @@ const detailOf=id=>snap&&snap.details?snap.details[String(id)]:null;
 function when(t){if(!t)return'';const d=new Date(t);return isNaN(d)?'':d.toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'medium'})}
 function duration(a,b){if(!a||!b)return'';let s=Math.max(0,Math.round((new Date(b)-new Date(a))/1000));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);s%=60;return h?`${h}h ${m}m`:m?`${m}m ${s}s`:`${s}s`}
 function metaRows(n,d){
-  const rows=[["State",statusHTML(n.status)],["Artifact type",esc(types[n.type]||n.type)]];
-  if(!d)return rows;
-  if(n.status==='failure')rows.push(["Failure",d.infra?`Infrastructure error <span class="muted">· ${esc(d.reason||'unknown')}</span>`:`Build failure <span class="muted">· ${esc(d.reason||'failed')}</span>`]);
-  if(n.status==='blocked'&&d.blocked_by){const b=byKey.get(d.blocked_by);rows.push(["Blocked by",b!==undefined?`<span class="mono">${esc(d.blocked_by)}</span>`:esc(d.blocked_by)])}
-  if(d.worker)rows.push(["Worker",`<span class="mono">${esc(d.worker)}</span> <span class="muted">· ${esc(d.worker_arch||'')}${d.worker_label?' / '+esc(d.worker_label):''}</span>`]);
+  // Always the same 2x2 grid (state, type, worker, duration) plus at most one
+  // wide card: the output manifest on success, the details on failure or
+  // when blocked. Failure classification sits in the state card.
+  const cap=s=>s?s.charAt(0).toUpperCase()+s.slice(1):s;
+  d=d||{};
+  let state=statusHTML(n.status);
+  if(n.status==='failure')state+=` <span class="statesub">· ${d.infra?'Infrastructure error':'Build failure'}</span>`;
+  const rows=[["State",state],["Artifact type",esc(types[n.type]||n.type)]];
+  rows.push(["Worker",d.worker?`<span class="mono">${esc(d.worker)}</span> <span class="muted">· ${esc(d.worker_arch||'')}${d.worker_label?' / '+esc(d.worker_label):''}</span>`:'<span class="muted">Not assigned</span>']);
   const t=d.timing||{};
   if(t.started_at||t.assigned_at){const end=t.finished_at||(snap&&!snap.finished&&n.status==='running'?new Date().toISOString():'');rows.push([t.finished_at?"Duration":"Running for",`${esc(duration(t.started_at||t.assigned_at,end))||'—'} <span class="muted">· started ${esc(when(t.started_at||t.assigned_at))}</span>`])}
+  else rows.push(["Duration",'<span class="muted">Not started</span>']);
   if(d.manifest&&n.status==='success')rows.push([`Output manifest <span class="dotsep">·</span> <span class="mono">${esc(d.manifest)}</span>`,manifestHTML(n,d.manifest),true,true]);
-  if(d.message&&(n.status==='failure'))rows.push(["Details",`<span class="mono">${esc(d.message)}</span>`,true]);
+  if(n.status==='failure'){
+    const reason=cap(d.reason||(d.infra?'infrastructure error':'build failed'));
+    rows.push(["Details",`<div class="detailreason">${esc(reason)}</div>${d.message?`<div class="mono detailmsg">${esc(d.message)}</div>`:''}`,true,true]);
+  }
+  if(n.status==='blocked'&&d.blocked_by)rows.push(["Details",`<div class="detailreason">Blocked by a dependency that could not be built</div><div class="mono detailmsg">${byKey.has(d.blocked_by)?`<a href="${esc(targetHash(d.blocked_by))}">${esc(d.blocked_by)}</a>`:esc(d.blocked_by)}</div>`,true,true]);
   return rows;
 }
 // Output manifests are fetched on demand through the frontend (which reads
@@ -161,7 +172,14 @@ function renderDetails(){
   $('predLabel').textContent=`Direct dependencies (${n.pred.length})`;$('succLabel').textContent=`Direct dependents (${n.succ.length})`;
   for(const [el,list] of [[$('predList'),n.pred],[$('succList'),n.succ]]){const st=el.scrollTop;el.innerHTML=list.length?list.slice().sort((a,b)=>nodes[a].order-nodes[b].order).map(id=>`<button data-id="${id}" title="${esc(nodes[id].key)}">${dot(nodes[id].status)}${esc(nodes[id].name)} <span class="muted">· ${esc(types[nodes[id].type]||nodes[id].type)}</span></button>`).join(''):'<span class="muted">None</span>';el.scrollTop=st}
 }
-function openDetails(){if(selected<0)return;if(detailTarget!==selected){detailTarget=selected;setKind('build',false)}renderDetails();if(!$('modal').open)$('modal').showModal();ensureLog()}
+function openDetails(){if(selected<0)return;if(detailTarget!==selected){detailTarget=selected;setKind('build',false)}renderDetails();if(!$('modal').open)$('modal').showModal();setHashTarget(nodes[detailTarget].key);ensureLog()}
+// URL fragment: #<run> or #<run>/<target key> (URI-encoded) while a details
+// card is open, so a reload restores the card and links to it can be shared.
+let pendingKey='';
+function parseHash(){const h=location.hash.slice(1),i=h.indexOf('/');let run=i<0?h:h.slice(0,i),key='';try{run=decodeURIComponent(run);key=i<0?'':decodeURIComponent(h.slice(i+1))}catch(e){}return {run,key}}
+function targetHash(key){return '#'+encodeURIComponent(runId)+(key?'/'+encodeURIComponent(key):'')}
+function setHashTarget(key){const h=targetHash(key);if(location.hash!==h)history.replaceState(null,'',h)}
+function openKey(key){const id=byKey.get(key);if(id===undefined)return false;select(id,'url');openDetails();return true}
 function refreshDetails(){if(!nodes[detailTarget])return;renderDetails();ensureLog()}
 $('details').onclick=openDetails;$('close').onclick=$('close2').onclick=()=>$('modal').close();$('modal').addEventListener('click',e=>{if(e.target===$('modal')){const r=$('modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('modal').close()}const b=e.target.closest('.deplist button');if(b){select(+b.dataset.id,'graph');ensureVisible(nodes[selected]);openDetails()}});$('copyKey').onclick=async()=>{const n=nodes[detailTarget];if(!n)return;try{await navigator.clipboard.writeText(n.key);$('copyKey').textContent='Copied';setTimeout(()=>$('copyKey').textContent='Copy artifact key',1200)}catch(e){window.prompt('Copy artifact key',n.key)}};
 for(const b of [$('tabBuild'),$('tabRebuild')])b.onclick=()=>setKind(b.dataset.kind,true);
@@ -296,7 +314,7 @@ new ResizeObserver(queueLogWindow).observe($('logViewport'));
 $('logTop').onclick=()=>{$('logViewport').scrollTop=0;renderLogWindow()};
 $('logEnd').onclick=()=>{$('logViewport').scrollTop=$('logViewport').scrollHeight;renderLogWindow()};
 $('logDownload').onclick=()=>{const n=nodes[detailTarget];if(!n)return;const a=document.createElement('a');a.href=logURL(n,logKind);a.download=`${n.key.replace(/[^A-Za-z0-9._-]+/g,'_')}.${logKind}.log.json`;document.body.append(a);a.click();a.remove()};
-$('modal').addEventListener('close',()=>{curState='';logReq++});
+$('modal').addEventListener('close',()=>{curState='';logReq++;if(!pendingKey)setHashTarget('')});
 
 // ---------------------------------------------------------------------------
 // Snapshot polling: about every two seconds while the run is active (and
@@ -314,11 +332,16 @@ async function poll(){
   if(!(snap&&snap.finished))schedule(document.hidden?10000:2000);
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&runId&&!(snap&&snap.finished))schedule(0)});
-window.addEventListener('hashchange',()=>location.reload());
+window.addEventListener('hashchange',()=>{
+  const {run,key}=parseHash();
+  if(run!==runId){location.reload();return}
+  if(!key){if($('modal').open)$('modal').close();return}
+  if(!openKey(key)){pendingKey=snap&&snap.finished?'':key;if($('modal').open)$('modal').close()}
+});
 
 function start(){
   renderSummary();applyFilters();
-  try{runId=decodeURIComponent(location.hash.slice(1))}catch(e){runId=''}
+  const h=parseHash();runId=h.run;pendingKey=h.key;
   if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId)){runId='';$('placeholder').classList.add('show');return}
   poll();
 }
