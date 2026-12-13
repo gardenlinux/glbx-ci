@@ -74,7 +74,7 @@ func main() {
 			r.Close()
 		}
 	}()
-	resolve := func(ctx context.Context, arch, key string) ([]string, []string, error) {
+	resolve := func(ctx context.Context, arch, key string) ([]string, error) {
 		mu.Lock()
 		r, ok := resolvers[arch]
 		if !ok {

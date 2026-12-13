@@ -14,11 +14,7 @@ import (
 )
 
 // ResolveFunc resolves the exact input blob digests (hex) of a target.
-// ResolveFunc resolves the input blob digests (hex) of a target. The set may
-// be partial: unresolved describes what could not be resolved (for logging);
-// err means no answer at all. Either way the target is scheduled, with
-// locality ranked on whatever was resolved.
-type ResolveFunc func(ctx context.Context, arch, key string) (blobs, unresolved []string, err error)
+type ResolveFunc func(ctx context.Context, arch, key string) ([]string, error)
 
 // PublishFunc delivers one snapshot to the UI.
 type PublishFunc func(ctx context.Context, s *snapshot.Snapshot) error
@@ -63,10 +59,9 @@ type Outcome struct {
 }
 
 type resolution struct {
-	idx        int
-	blobs      []string
-	unresolved []string
-	err        error
+	idx   int
+	blobs []string
+	err   error
 }
 
 func (l *Loop) now() time.Time {
@@ -155,9 +150,9 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 				go func() {
 					for idx := range q {
 						t := c.Targets[idx]
-						blobs, unresolved, err := l.Resolve(bg, arch, t.Plan.Key)
+						blobs, err := l.Resolve(bg, arch, t.Plan.Key)
 						select {
-						case results <- resolution{idx, blobs, unresolved, err}:
+						case results <- resolution{idx, blobs, err}:
 						case <-bg.Done():
 							return
 						}
@@ -227,7 +222,10 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 		for {
 			select {
 			case r := <-results:
-				l.setInputs(r)
+				c.SetInputs(r.idx, r.blobs, r.err)
+				if r.err != nil {
+					l.Log.Warn("input resolution failed", "target", c.Targets[r.idx].Plan.Key, "err", r.err)
+				}
 			default:
 				break drain
 			}
@@ -308,7 +306,10 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 			}
 			needFetch = true // subscribe-before-fetch
 		case r := <-results:
-			l.setInputs(r)
+			c.SetInputs(r.idx, r.blobs, r.err)
+			if r.err != nil {
+				l.Log.Warn("input resolution failed", "target", c.Targets[r.idx].Plan.Key, "err", r.err)
+			}
 		case g := <-graphWait:
 			graph = g
 			c.Changed = true
@@ -657,19 +658,4 @@ func (u *uploader) close() {
 	u.mu.Unlock()
 	u.cancel()
 	<-u.done
-}
-
-// setInputs records a resolution result; incomplete answers only cost
-// locality precision and are logged to the scheduler's own output.
-func (l *Loop) setInputs(r resolution) {
-	c := l.Core
-	key := c.Targets[r.idx].Plan.Key
-	switch {
-	case r.err != nil:
-		l.Log.Warn("input resolution failed; scheduling without locality", "target", key, "err", r.err)
-	case len(r.unresolved) > 0:
-		l.Log.Warn("input set partially unresolved; ranking locality on the resolved part",
-			"target", key, "resolved", len(r.blobs), "unresolved", len(r.unresolved), "first", r.unresolved[0])
-	}
-	c.SetInputs(r.idx, r.blobs, r.err)
 }

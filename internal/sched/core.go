@@ -235,13 +235,12 @@ func (c *Core) NeedsInputs(i int) bool {
 // MarkResolving records that resolution of target i was started.
 func (c *Core) MarkResolving(i int) { c.Targets[i].inputsState = inputsPending }
 
-// SetInputs records the resolved input set of target i. The set only serves
-// locality ranking, so it may be partial (locality is then ranked on
-// the resolved part) and a failed resolution is not an error of the target:
-// it is scheduled without locality information (every worker estimates zero
-// missing inputs, so label, affinity and incumbency decide). If a dependency
-// output really is unavailable, the worker's glbx build fails with the actual
-// cause in its build log.
+// SetInputs records the resolved exact input set of target i. The set only
+// serves locality ranking, so a failed resolution is not an error of
+// the target: it is scheduled without locality information (every worker
+// estimates zero missing inputs, so label, affinity and incumbency decide),
+// and if a dependency output really is unavailable the worker's glbx build
+// fails with the actual cause in its build log.
 func (c *Core) SetInputs(i int, hexes []string, err error) {
 	t := c.Targets[i]
 	if !t.Ready() {
