@@ -222,10 +222,7 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 		for {
 			select {
 			case r := <-results:
-				c.SetInputs(r.idx, r.blobs, r.err)
-				if r.err != nil {
-					l.Log.Warn("input resolution failed", "target", c.Targets[r.idx].Plan.Key, "err", r.err)
-				}
+				l.setInputs(r)
 			default:
 				break drain
 			}
@@ -237,6 +234,9 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 			}
 		}
 		now := l.now()
+		for _, i := range c.DueInputRetries(now) {
+			queue(c.Targets[i].Plan.Arch) <- i
+		}
 		deadline := c.CheckGrace(now)
 		for _, a := range c.Decide(now) {
 			if err := l.dispatch(ctx, a); err != nil {
@@ -283,6 +283,11 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 				wait = max(d, time.Millisecond)
 			}
 		}
+		if next := c.NextInputRetry(); !next.IsZero() {
+			if d := next.Sub(l.now()); d < wait {
+				wait = max(d, time.Millisecond)
+			}
+		}
 		timer.Reset(wait)
 		var graphWait <-chan *snapshot.Graph
 		if graph == nil {
@@ -306,10 +311,7 @@ func (l *Loop) Run(ctx context.Context) Outcome {
 			}
 			needFetch = true // subscribe-before-fetch
 		case r := <-results:
-			c.SetInputs(r.idx, r.blobs, r.err)
-			if r.err != nil {
-				l.Log.Warn("input resolution failed", "target", c.Targets[r.idx].Plan.Key, "err", r.err)
-			}
+			l.setInputs(r)
 		case g := <-graphWait:
 			graph = g
 			c.Changed = true
@@ -658,4 +660,19 @@ func (u *uploader) close() {
 	u.mu.Unlock()
 	u.cancel()
 	<-u.done
+}
+
+// setInputs records a resolution result and logs failures to the
+// scheduler's own output.
+func (l *Loop) setInputs(r resolution) {
+	c := l.Core
+	key := c.Targets[r.idx].Plan.Key
+	retryAt, waiting := c.SetInputs(r.idx, r.blobs, r.err, l.now())
+	switch {
+	case r.err == nil:
+	case waiting:
+		l.Log.Warn("input resolution failed; retrying", "target", key, "retry_in", retryAt.Sub(l.now()).Round(time.Second), "err", r.err)
+	default:
+		l.Log.Error("input resolution failed; giving up", "target", key, "err", r.err)
+	}
 }

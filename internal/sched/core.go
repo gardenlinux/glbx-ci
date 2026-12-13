@@ -48,6 +48,20 @@ const (
 	ReasonSessionLost    = "session lost"
 	ReasonCancelled      = "run cancelled"
 	ReasonAssignmentLost = "assignment lost"
+	ReasonInputs         = "inputs unresolvable"
+)
+
+// Input resolution retries. Resolving a ready target's inputs can fail
+// transiently: a dependency's map entry published moments ago may not be
+// visible on the registry yet. Such a target waits and is retried with
+// backoff (first after Config.InputRetryBase, doubling up to 6 times that)
+// until Config.InputRetryTimeout has passed since its first failure; only
+// then it becomes an infrastructure error.
+const (
+	// DefaultInputRetryBase is the default Config.InputRetryBase.
+	DefaultInputRetryBase = 10 * time.Second
+	// DefaultInputRetryTimeout is the default Config.InputRetryTimeout.
+	DefaultInputRetryTimeout = 5 * time.Minute
 )
 
 type inputsState int
@@ -55,6 +69,7 @@ type inputsState int
 const (
 	inputsNone inputsState = iota
 	inputsPending
+	inputsWaiting // resolution failed; retried at inputsRetryAt
 	inputsDone
 )
 
@@ -71,7 +86,11 @@ type Target struct {
 
 	inputs      []bloom.Digest
 	inputsState inputsState
-	graceStart  time.Time
+	// Input resolution retry state (see DefaultInputRetryBase).
+	inputsFailures  int
+	inputsFirstFail time.Time
+	inputsRetryAt   time.Time
+	graceStart      time.Time
 
 	// Execution attribution of the (single) attempt.
 	Worker       string
@@ -98,6 +117,13 @@ func (t *Target) Ready() bool { return t.State == Pending && t.unsatisfied == 0 
 type Config struct {
 	// WorkerGrace is the no-compatible-worker provisioning grace period.
 	WorkerGrace time.Duration
+	// InputRetryTimeout bounds how long a ready target whose inputs cannot
+	// be resolved keeps being retried before it becomes an infrastructure
+	// error (default DefaultInputRetryTimeout).
+	InputRetryTimeout time.Duration
+	// InputRetryBase is the first retry delay (default
+	// DefaultInputRetryBase); it doubles per failure up to 6x.
+	InputRetryBase time.Duration
 }
 
 // Core is the scheduling state machine.
@@ -235,31 +261,87 @@ func (c *Core) NeedsInputs(i int) bool {
 // MarkResolving records that resolution of target i was started.
 func (c *Core) MarkResolving(i int) { c.Targets[i].inputsState = inputsPending }
 
-// SetInputs records the resolved exact input set of target i. The set only
-// serves locality ranking, so a failed resolution is not an error of
-// the target: it is scheduled without locality information (every worker
-// estimates zero missing inputs, so label, affinity and incumbency decide),
-// and if a dependency output really is unavailable the worker's glbx build
-// fails with the actual cause in its build log.
-func (c *Core) SetInputs(i int, hexes []string, err error) {
+// SetInputs records the result of resolving target i's exact input set at
+// time now. A failed resolution puts the target on the wait list: it stays
+// Pending (it still counts as outstanding work, so the run cannot complete
+// and compatible workers are not retired) and is resolved again from
+// DueInputRetries. Only when resolution keeps failing for InputRetryTimeout
+// does the target become an infrastructure error. It reports whether the
+// target was put on the wait list and when it is retried.
+func (c *Core) SetInputs(i int, hexes []string, err error, now time.Time) (retryAt time.Time, waiting bool) {
 	t := c.Targets[i]
 	if !t.Ready() {
-		return
+		return time.Time{}, false
 	}
-	var ds []bloom.Digest
 	if err == nil {
-		ds = make([]bloom.Digest, 0, len(hexes))
+		ds := make([]bloom.Digest, 0, len(hexes))
 		for _, h := range hexes {
 			d, perr := bloom.ParseDigest(h)
 			if perr != nil {
-				ds = nil
+				err = perr
 				break
 			}
 			ds = append(ds, d)
 		}
+		if err == nil {
+			t.inputs = ds
+			t.inputsState = inputsDone
+			t.inputsFailures, t.inputsFirstFail, t.inputsRetryAt = 0, time.Time{}, time.Time{}
+			return time.Time{}, false
+		}
 	}
-	t.inputs = ds
-	t.inputsState = inputsDone
+	timeout := c.cfg.InputRetryTimeout
+	if timeout <= 0 {
+		timeout = DefaultInputRetryTimeout
+	}
+	if t.inputsFirstFail.IsZero() {
+		t.inputsFirstFail = now
+	}
+	giveUp := t.inputsFirstFail.Add(timeout)
+	if !now.Before(giveUp) {
+		c.fail(t, Error, ReasonInputs, fmt.Sprintf("still unresolvable after %v (%d attempts): %v", timeout, t.inputsFailures+1, err))
+		return time.Time{}, false
+	}
+	t.inputsFailures++
+	base := c.cfg.InputRetryBase
+	if base <= 0 {
+		base = DefaultInputRetryBase
+	}
+	backoff := min(base<<min(t.inputsFailures-1, 8), 6*base)
+	t.inputsRetryAt = now.Add(backoff)
+	if t.inputsRetryAt.After(giveUp) {
+		// The last attempt happens exactly at the deadline.
+		t.inputsRetryAt = giveUp
+	}
+	t.inputsState = inputsWaiting
+	return t.inputsRetryAt, true
+}
+
+// DueInputRetries returns the waiting targets whose retry time has come and
+// marks them as resolving again; the caller must resolve them.
+func (c *Core) DueInputRetries(now time.Time) []int {
+	var due []int
+	for _, t := range c.Targets {
+		if t.inputsState == inputsWaiting && t.Ready() && !now.Before(t.inputsRetryAt) {
+			t.inputsState = inputsPending
+			due = append(due, t.Index)
+		}
+	}
+	return due
+}
+
+// NextInputRetry returns the earliest retry time of the wait list, or zero.
+// The loop wakes up for it independently of any other event, so a waiting
+// target is retried even when nothing else is happening (e.g. it is the last
+// target of the run).
+func (c *Core) NextInputRetry() time.Time {
+	var next time.Time
+	for _, t := range c.Targets {
+		if t.inputsState == inputsWaiting && t.Ready() && (next.IsZero() || t.inputsRetryAt.Before(next)) {
+			next = t.inputsRetryAt
+		}
+	}
+	return next
 }
 
 // fail makes t terminal with state s and blocks its unsatisfiable dependents.

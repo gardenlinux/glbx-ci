@@ -55,7 +55,7 @@ func (f *fixture) resolveAll(inputs func(key string) []string) {
 			if inputs != nil {
 				in = inputs(f.core.Targets[i].Plan.Key)
 			}
-			f.core.SetInputs(i, in, nil)
+			f.core.SetInputs(i, in, nil, f.now)
 		}
 	}
 }
@@ -385,19 +385,81 @@ func TestAssignmentLost(t *testing.T) {
 	}
 }
 
-// A failed input resolution only loses locality information: the target is
-// still scheduled, and its worker's build reports any real problem.
-func TestInputsUnresolvable(t *testing.T) {
+// A target whose inputs cannot be resolved waits and is retried with
+// backoff, independently of other events; a later success schedules it
+// normally.
+func TestInputsRetrySucceeds(t *testing.T) {
 	f := newFixture(t, []plan.Target{tgt("a", "amd64", ""), tgt("b", "amd64", "", 0)})
 	f.register("w1", "amd64", "", nil)
 	f.core.Reconcile(f.state())
+	start := f.now
 	for _, i := range f.core.TakeNewlyReady() {
 		f.core.MarkResolving(i)
-		f.core.SetInputs(i, nil, fmt.Errorf("boom"))
+		if at, waiting := f.core.SetInputs(i, nil, fmt.Errorf("map key not found"), f.now); !waiting || at != start.Add(10*time.Second) {
+			t.Fatalf("not waiting: %v %v", at, waiting)
+		}
 	}
-	out := f.step(nil)
-	if out["w1"] != "a" || f.state_("b") != Pending {
-		t.Fatalf("assignments %v, b %v", out, f.state_("b"))
+	if out := f.step(nil); len(out) != 0 || f.state_("a") != Pending {
+		t.Fatalf("assigned while waiting: %v", out)
+	}
+	if next := f.core.NextInputRetry(); next != start.Add(10*time.Second) {
+		t.Fatalf("next retry %v", next)
+	}
+	if due := f.core.DueInputRetries(start.Add(9 * time.Second)); len(due) != 0 {
+		t.Fatal("retried early")
+	}
+	f.now = start.Add(10 * time.Second)
+	due := f.core.DueInputRetries(f.now)
+	if len(due) != 1 || f.core.NextInputRetry() != (time.Time{}) {
+		t.Fatalf("due %v", due)
+	}
+	// Second failure backs off to 20s.
+	if at, _ := f.core.SetInputs(due[0], nil, fmt.Errorf("again"), f.now); at != f.now.Add(20*time.Second) {
+		t.Fatalf("backoff: %v", at.Sub(f.now))
+	}
+	f.now = f.now.Add(20 * time.Second)
+	due = f.core.DueInputRetries(f.now)
+	f.core.SetInputs(due[0], nil, nil, f.now)
+	if out := f.step(nil); out["w1"] != "a" {
+		t.Fatalf("not assigned after successful retry: %v", out)
+	}
+}
+
+// Only after the retry timeout the target becomes an infrastructure error,
+// with the last attempt exactly at the deadline.
+func TestInputsRetryGivesUp(t *testing.T) {
+	f := newFixture(t, []plan.Target{tgt("a", "amd64", ""), tgt("b", "amd64", "", 0)})
+	f.core.Reconcile(f.state())
+	start := f.now
+	i := f.core.TakeNewlyReady()[0]
+	f.core.MarkResolving(i)
+	attempts := 0
+	for {
+		attempts++
+		at, waiting := f.core.SetInputs(i, nil, fmt.Errorf("map key not found"), f.now)
+		if !waiting {
+			break
+		}
+		if at.After(start.Add(DefaultInputRetryTimeout)) {
+			t.Fatalf("retry beyond the deadline: %v", at.Sub(start))
+		}
+		f.now = at
+		if due := f.core.DueInputRetries(f.now); len(due) != 1 {
+			t.Fatalf("due %v", due)
+		}
+	}
+	if f.now != start.Add(DefaultInputRetryTimeout) {
+		t.Fatalf("gave up at %v", f.now.Sub(start))
+	}
+	// 10, 20, 40, 60, 60, 60, then the deadline (300s): 7 retries + first.
+	if attempts != 8 {
+		t.Fatalf("attempts %d", attempts)
+	}
+	if f.state_("a") != Error || f.core.Target("a").Reason != ReasonInputs || f.state_("b") != Blocked {
+		t.Fatalf("a %v %q b %v", f.state_("a"), f.core.Target("a").Reason, f.state_("b"))
+	}
+	if !f.core.Terminal() {
+		t.Fatal("run not terminal")
 	}
 }
 

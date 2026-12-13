@@ -39,6 +39,7 @@ func main() {
 	stub := fs.String("stub", "", "exec_env_stub path passed to glbx")
 	cache := fs.String("cache", "", "glbx object-store directory ($GLBX_CACHE)")
 	grace := fs.Duration("worker-grace", 30*time.Minute, "no-compatible-worker grace period")
+	inputRetry := fs.Duration("input-retry-timeout", sched.DefaultInputRetryTimeout, "how long to keep retrying a ready target whose inputs cannot be resolved (e.g. a dependency not yet visible on the registry) before it becomes an infrastructure error")
 	heartbeat := fs.Duration("heartbeat", 15*time.Second, "scheduler heartbeat interval")
 	resultFile := fs.String("result", "result.json", "complete per-target result output")
 	compactFile := fs.String("compact-result", "", "compact result output (aggregate counts and success flag)")
@@ -86,7 +87,7 @@ func main() {
 	}
 
 	loop := &sched.Loop{
-		Core:              sched.NewCore(p, sched.Config{WorkerGrace: *grace}),
+		Core:              sched.NewCore(p, sched.Config{WorkerGrace: *grace, InputRetryTimeout: *inputRetry}),
 		Client:            rdzvclient.New(*rdzvURL, p.RunID, rdzvTok),
 		Resolve:           resolve,
 		HeartbeatInterval: *heartbeat,

@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -544,5 +545,81 @@ func TestCancellation(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not exit after session deletion")
+	}
+}
+
+// flakyResolve wraps the harness resolver so that key fails the first n
+// times (n < 0: always), counting calls.
+func flakyResolve(l *sched.Loop, key string, n int, calls *atomic.Int32) {
+	inner := l.Resolve
+	l.Resolve = func(ctx context.Context, arch, k string) ([]string, error) {
+		if k == key {
+			c := calls.Add(1)
+			if n < 0 || int(c) <= n {
+				return nil, fmt.Errorf("dependency x: map key 3d62 not found")
+			}
+		}
+		return inner(ctx, arch, k)
+	}
+}
+
+// TestInputRetryLastTarget: the last target of a run cannot be resolved at
+// first (its dependency's map entry is not visible yet). It waits on its own
+// retry timer, with nothing else happening in the run, and builds once
+// resolution succeeds.
+func TestInputRetryLastTarget(t *testing.T) {
+	p := &plan.Plan{Version: plan.Version, RunID: "run-retry", CreatedAt: time.Now(), Targets: []plan.Target{
+		{Key: "a:amd64", Name: "a", Group: "a", Type: "t", Arch: "amd64"},
+		{Key: "b:amd64", Name: "b", Group: "b", Type: "t", Arch: "amd64", Deps: []int{0}},
+	}}
+	h := newHarness(t, p)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rdzvclient.New(h.srv.URL, p.RunID, "admin").CreateSession(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := h.worker("w", "amd64", "", 0)
+	go w.Run(ctx)
+	l := h.loop()
+	l.Core = sched.NewCore(p, sched.Config{WorkerGrace: 10 * time.Second, InputRetryBase: 100 * time.Millisecond, InputRetryTimeout: 10 * time.Second})
+	var calls atomic.Int32
+	flakyResolve(l, "b:amd64", 3, &calls)
+	out := l.Run(ctx)
+	if !out.Result.Success || calls.Load() != 4 {
+		t.Fatalf("success %v after %d resolutions: %+v", out.Result.Success, calls.Load(), out.Result.Counts)
+	}
+}
+
+// TestInputRetryGivesUp: a target that stays unresolvable becomes an
+// infrastructure error after the retry timeout and the run ends.
+func TestInputRetryGivesUp(t *testing.T) {
+	p := &plan.Plan{Version: plan.Version, RunID: "run-retry-fail", CreatedAt: time.Now(), Targets: []plan.Target{
+		{Key: "a:amd64", Name: "a", Group: "a", Type: "t", Arch: "amd64"},
+		{Key: "b:amd64", Name: "b", Group: "b", Type: "t", Arch: "amd64", Deps: []int{0}},
+		{Key: "c:amd64", Name: "c", Group: "c", Type: "t", Arch: "amd64", Deps: []int{1}},
+	}}
+	h := newHarness(t, p)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rdzvclient.New(h.srv.URL, p.RunID, "admin").CreateSession(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := h.worker("w", "amd64", "", 0)
+	go w.Run(ctx)
+	l := h.loop()
+	l.Core = sched.NewCore(p, sched.Config{WorkerGrace: 10 * time.Second, InputRetryBase: 100 * time.Millisecond, InputRetryTimeout: time.Second})
+	var calls atomic.Int32
+	flakyResolve(l, "b:amd64", -1, &calls)
+	start := time.Now()
+	out := l.Run(ctx)
+	st := map[string]sched.TargetResult{}
+	for _, tr := range out.Result.Targets {
+		st[tr.Key] = tr
+	}
+	if out.Result.Success || st["b:amd64"].Status != "ERROR" || st["b:amd64"].Reason != sched.ReasonInputs || st["c:amd64"].Status != "BLOCKED" {
+		t.Fatalf("%+v", out.Result.Targets)
+	}
+	if took := time.Since(start); took < time.Second || calls.Load() < 4 {
+		t.Fatalf("gave up after %v and %d attempts", took, calls.Load())
 	}
 }
