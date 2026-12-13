@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gardenlinux/glbx-ci/internal/layout"
@@ -242,6 +243,41 @@ func (s *Snapshot) Log(key, kind string) (*protocol.LogRef, error) {
 			return d.Logs.Rebuild, nil
 		}
 		return nil, fmt.Errorf("unknown log kind %q", kind)
+	}
+	return nil, fmt.Errorf("unknown target %q", key)
+}
+
+// ManifestRef returns the registry location of the output manifest blob of
+// node key, or nil if the target has no recorded manifest. The manifest lives
+// in the same object store as the target's logs; without a log reference the
+// run's registry (metadata) is used. The digest is the glbx blob hash, which
+// is the OCI layer digest.
+func (s *Snapshot) ManifestRef(key string) (*protocol.LogRef, error) {
+	if s.Graph == nil {
+		return nil, fmt.Errorf("no graph")
+	}
+	for i, n := range s.Graph.Nodes {
+		if n.Key != key {
+			continue
+		}
+		d := s.Details[fmt.Sprint(i)]
+		if d == nil || d.Manifest == "" {
+			return nil, nil
+		}
+		ref := &protocol.LogRef{Digest: "sha256:" + d.Manifest}
+		switch {
+		case d.Logs.Build != nil:
+			ref.Registry, ref.Repository = d.Logs.Build.Registry, d.Logs.Build.Repository
+		case d.Logs.Rebuild != nil:
+			ref.Registry, ref.Repository = d.Logs.Rebuild.Registry, d.Logs.Rebuild.Repository
+		default:
+			host, repo, ok := strings.Cut(s.Metadata.Registry, "/")
+			if !ok {
+				return nil, fmt.Errorf("no registry recorded for the manifest of %q", key)
+			}
+			ref.Registry, ref.Repository = host, repo
+		}
+		return ref, nil
 	}
 	return nil, fmt.Errorf("unknown target %q", key)
 }

@@ -65,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/runs/{run}", s.getRun)
 	mux.HandleFunc("PUT /api/v1/runs/{run}/snapshot", s.putSnapshot)
 	mux.HandleFunc("GET /api/v1/runs/{run}/logs/{kind}", s.getLog)
+	mux.HandleFunc("GET /api/v1/runs/{run}/manifest", s.getManifest)
 	if s.Static != nil {
 		files := http.FileServerFS(s.Static)
 		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +85,13 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(protocol.ErrorResponse{Error: msg, Code: code})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 func acceptsGzip(r *http.Request) bool {
@@ -292,4 +300,121 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Debug("log served", "run", run, "target", key, "kind", kind, "bytes", n, "took", time.Since(start))
+}
+
+// maxManifestSize bounds the output manifest blob read by getManifest.
+const maxManifestSize = 4 << 20
+
+// ManifestOutput is one output entry of a glbx output manifest.
+type ManifestOutput struct {
+	Name string `json:"name"`
+	Hash string `json:"hash"`
+}
+
+// ManifestResponse is the body of GET /api/v1/runs/{run}/manifest.
+type ManifestResponse struct {
+	Manifest string           `json:"manifest"`
+	Outputs  []ManifestOutput `json:"outputs"`
+}
+
+// ParseManifest parses a glbx output manifest blob: one "<hash> <name>" line
+// per output.
+func ParseManifest(b []byte) ([]ManifestOutput, error) {
+	outs := []ManifestOutput{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		h, name, ok := strings.Cut(line, " ")
+		if !ok || len(h) != 64 || strings.Trim(h, "0123456789abcdef") != "" || name == "" {
+			return nil, fmt.Errorf("malformed manifest line %q", truncateString(line, 120))
+		}
+		outs = append(outs, ManifestOutput{Name: name, Hash: h})
+	}
+	return outs, nil
+}
+
+func truncateString(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// getManifest fetches and parses the output manifest of a target, so the
+// viewer can list the outputs and their hashes.
+func (s *Server) getManifest(w http.ResponseWriter, r *http.Request) {
+	run, key := r.PathValue("run"), r.URL.Query().Get("target")
+	if err := protocol.ValidID("run id", run); err != nil || key == "" {
+		writeError(w, http.StatusBadRequest, protocol.CodeBadRequest, "expected /api/v1/runs/<run>/manifest?target=<key>")
+		return
+	}
+	e, err := s.Store.Get(run)
+	if err != nil || e == nil {
+		writeError(w, http.StatusNotFound, protocol.CodeNotFound, "no data for this run")
+		return
+	}
+	snap, err := e.Snapshot()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "corrupt snapshot")
+		return
+	}
+	ref, err := snap.ManifestRef(key)
+	if err != nil {
+		writeError(w, http.StatusNotFound, protocol.CodeNotFound, err.Error())
+		return
+	}
+	if ref == nil {
+		writeError(w, http.StatusNotFound, "no_manifest", "no output manifest is recorded for this target")
+		return
+	}
+	if !s.allowed(ref) || oci.ValidRef(ref.Registry, ref.Repository, ref.Digest) != nil {
+		writeError(w, http.StatusForbidden, protocol.CodeForbidden, "manifest reference is not in an allowed registry")
+		return
+	}
+	etag := `"` + ref.Digest + `"`
+	if etagMatch(r.Header.Get("If-None-Match"), etag) {
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	select {
+	case s.logSem <- struct{}{}:
+		defer func() { <-s.logSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "busy", "too many concurrent registry downloads")
+		return
+	}
+	blob, err := s.OCI.OpenBlob(r.Context(), ref.Registry, ref.Repository, ref.Digest)
+	if err != nil {
+		var oe *oci.Error
+		if errors.As(err, &oe) && oe.Status == http.StatusNotFound {
+			writeError(w, http.StatusNotFound, "manifest_gone", "the manifest blob no longer exists in the registry")
+			return
+		}
+		s.Log.Warn("manifest fetch failed", "run", run, "target", key, "digest", ref.Digest, "err", err)
+		writeError(w, http.StatusBadGateway, "registry", "could not fetch the manifest from the registry")
+		return
+	}
+	defer blob.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(blob.Body, maxManifestSize+1))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "registry", "could not read the manifest from the registry")
+		return
+	}
+	if len(b) > maxManifestSize {
+		writeError(w, http.StatusBadGateway, "too_large", "the manifest is too large to display")
+		return
+	}
+	outs, err := ParseManifest(b)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "malformed", err.Error())
+		return
+	}
+	h := w.Header()
+	h.Set("ETag", etag)
+	h.Set("Cache-Control", "private, max-age=86400")
+	writeJSON(w, http.StatusOK, ManifestResponse{Manifest: strings.TrimPrefix(ref.Digest, "sha256:"), Outputs: outs})
 }

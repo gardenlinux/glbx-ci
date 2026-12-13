@@ -125,14 +125,39 @@ function metaRows(n,d){
   if(d.worker)rows.push(["Worker",`<span class="mono">${esc(d.worker)}</span> <span class="muted">· ${esc(d.worker_arch||'')}${d.worker_label?' / '+esc(d.worker_label):''}</span>`]);
   const t=d.timing||{};
   if(t.started_at||t.assigned_at){const end=t.finished_at||(snap&&!snap.finished&&n.status==='running'?new Date().toISOString():'');rows.push([t.finished_at?"Duration":"Running for",`${esc(duration(t.started_at||t.assigned_at,end))||'—'} <span class="muted">· started ${esc(when(t.started_at||t.assigned_at))}</span>`])}
-  if(d.manifest&&n.status==='success')rows.push(["Output manifest",`<span class="mono">${esc(d.manifest)}</span>`,true]);
+  if(d.manifest&&n.status==='success')rows.push([`Output manifest <span class="dotsep">·</span> <span class="mono">${esc(d.manifest)}</span>`,manifestHTML(n,d.manifest),true,true]);
   if(d.message&&(n.status==='failure'))rows.push(["Details",`<span class="mono">${esc(d.message)}</span>`,true]);
   return rows;
+}
+// Output manifests are fetched on demand through the frontend (which reads
+// the manifest blob from the registry) and cached by manifest hash; they are
+// immutable.
+const manifestCache=new Map(); // hash -> {state:'loading'|'ok'|'error', outputs, msg}
+function manifestHTML(n,hash){
+  let m=manifestCache.get(hash);
+  if(!m){m={state:'loading'};manifestCache.set(hash,m);loadManifest(n,hash,m)}
+  if(m.state==='loading')return '<span class="muted">Loading outputs…</span>';
+  if(m.state==='error')return `<span class="muted">${esc(m.msg)}</span>`;
+  if(!m.outputs.length)return '<span class="muted">No outputs</span>';
+  return `<div class="outputs" id="manifestList">${m.outputs.map(o=>`<div class="output"><span class="mono name">${esc(o.name)}</span><span class="mono hash">${esc(o.hash)}</span></div>`).join('')}</div>`;
+}
+async function loadManifest(n,hash,m){
+  try{
+    const resp=await fetch(`api/v1/runs/${encodeURIComponent(runId)}/manifest?target=${encodeURIComponent(n.key)}`);
+    if(!resp.ok){let msg='The output listing is not available.';try{const e=await resp.json();if(e&&e.error)msg=`The output listing is not available: ${e.error}.`}catch(e){}throw new Error(msg)}
+    const body=await resp.json();m.outputs=Array.isArray(body.outputs)?body.outputs:[];m.state='ok';
+  }catch(e){m.state='error';m.msg=e.message||'The output listing is not available.';
+    // Transient failures are retried the next time the details are rendered.
+    setTimeout(()=>{if(manifestCache.get(hash)===m)manifestCache.delete(hash)},10000)}
+  const t=nodes[detailTarget];const d=t&&detailOf(t.id);
+  if($('modal').open&&d&&d.manifest===hash)renderDetails();
 }
 function renderDetails(){
   const n=nodes[detailTarget];if(!n)return;const d=detailOf(n.id);
   $('modalName').textContent=n.name;$('modalKey').textContent=n.key;
-  $('meta').innerHTML=metaRows(n,d).map(([k,v,wide])=>`<div class="meta${wide?' wide':''}"><small>${k}</small><strong>${v}</strong></div>`).join('');
+  const ml=$('manifestList'),mlTop=ml?ml.scrollTop:0;
+  $('meta').innerHTML=metaRows(n,d).map(([k,v,wide,block])=>`<div class="meta${wide?' wide':''}"><small>${k}</small>${block?`<div class="metabody">${v}</div>`:`<strong>${v}</strong>`}</div>`).join('');
+  if($('manifestList'))$('manifestList').scrollTop=mlTop;
   $('predLabel').textContent=`Direct dependencies (${n.pred.length})`;$('succLabel').textContent=`Direct dependents (${n.succ.length})`;
   for(const [el,list] of [[$('predList'),n.pred],[$('succList'),n.succ]]){const st=el.scrollTop;el.innerHTML=list.length?list.slice().sort((a,b)=>nodes[a].order-nodes[b].order).map(id=>`<button data-id="${id}" title="${esc(nodes[id].key)}">${dot(nodes[id].status)}${esc(nodes[id].name)} <span class="muted">· ${esc(types[nodes[id].type]||nodes[id].type)}</span></button>`).join(''):'<span class="muted">None</span>';el.scrollTop=st}
 }

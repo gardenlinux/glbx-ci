@@ -15,3 +15,31 @@ thead th:nth-child(2){width:21%}thead th:nth-child(4){width:248px}.stages{displa
 .logtabs{display:flex;gap:4px;align-items:center}.logtab{font-size:13px;font-weight:600;padding:3px 10px;border-radius:5px;border:1px solid transparent;background:none;color:var(--muted)}.logtab:hover:not(:disabled){background:#32302f;border-color:var(--border);color:var(--text)}.logtab.active{color:var(--text);background:#3c3836;border-color:var(--border)}.logtab.active:hover{background:#3c3836}
 .lognotice a{color:#83a598}.lognotice.error{color:#fb4934}
 .ansi-yellow{color:#d79921}.ansi-blue{color:#458588}.ansi-magenta{color:#b16286}.ansi-cyan{color:#689d6a}.ansi-gray{color:#928374}.ansi-black{color:#665c54}.ansi-white{color:#ebdbb2}.ansi-bold{font-weight:700}.ansi-dim{opacity:.7}
+
+/* Output manifest listing in the details. */
+.meta small .mono{font-size:11px;overflow-wrap:anywhere}
+.meta small .dotsep{margin:0 2px}
+.metabody{font-size:13px}
+.outputs{max-height:220px;overflow:auto;margin-top:2px}
+.output{display:flex;gap:16px;justify-content:space-between;padding:3px 0;border-top:1px solid var(--border)}
+.output:first-child{border-top:0}
+.output .name{font-size:12px;font-weight:500;overflow-wrap:anywhere}
+.output .hash{font-size:11px;color:var(--muted);flex:none}
+
+/* The details dialog always fits the window: it has a fixed height and only
+   its parts scroll (meta, output listing, log, dependency lists). The log
+   takes the height that is left; on short windows the meta block and the
+   dependency lists shrink (scrolling internally) before anything overflows.
+   The body itself only scrolls below the minimum sizes (tiny windows). */
+.modal{height:92dvh;overflow:hidden}
+.modal[open]{display:flex;flex-direction:column}
+.modalhead{flex:none}
+.modalbody{flex:1 1 auto;min-height:0;max-height:none;display:flex;flex-direction:column;overflow:auto}
+.modalbody>*{flex:none}
+.modalbody>.metagrid{flex:0 1 auto;min-height:60px;max-height:30dvh;overflow:auto;margin-bottom:12px}
+.outputs{max-height:clamp(54px,12dvh,200px)}
+.modalbody>.log{flex:1 1 0;height:auto;min-height:90px;margin:8px 0 12px}
+.modalbody>.depgrid{flex:0 1 auto;min-height:80px;grid-template-rows:minmax(0,1fr)}
+.depgrid>div{display:flex;flex-direction:column;min-height:0}
+.depgrid .deplist{flex:0 1 auto;min-height:0;max-height:210px}
+.modalfoot{margin-top:12px}

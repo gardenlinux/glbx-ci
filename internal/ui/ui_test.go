@@ -168,3 +168,36 @@ func TestServer(t *testing.T) {
 		t.Fatalf("after delete: %d", resp.StatusCode)
 	}
 }
+
+func TestManifest(t *testing.T) {
+	h1, h2 := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	reg := fakeRegistry(t, h1+" .glbx-provenance\n"+h2+" rootfs.tar.gz\n")
+	regHost := strings.TrimPrefix(reg.URL, "http://")
+	store, _ := NewStore(t.TempDir(), 4)
+	signer, _ := auth.NewSigner("ui", auth.RandomKey())
+	srv := &Server{Store: store, Auth: &auth.Authenticator{Signer: signer}, Static: fstest.MapFS{},
+		OCI: &oci.Client{Insecure: map[string]bool{regHost: true}}, LogSources: []string{regHost + "/org/repo"}}
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	tok, _, _ := signer.Mint("run1", auth.RoleScheduler, "", time.Hour)
+	s := testSnap("run1", 1, regHost)
+	s.Details["0"].Manifest = strings.TrimPrefix(digest, "sha256:")
+	if err := NewClient(hs.URL, tok).PutSnapshot(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(hs.URL + "/api/v1/runs/run1/manifest?target=a:amd64")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("manifest: %v %v", err, resp.StatusCode)
+	}
+	var m ManifestResponse
+	json.NewDecoder(resp.Body).Decode(&m)
+	if m.Manifest != s.Details["0"].Manifest || len(m.Outputs) != 2 || m.Outputs[1] != (ManifestOutput{"rootfs.tar.gz", h2}) {
+		t.Fatalf("%+v", m)
+	}
+	if resp, _ := http.Get(hs.URL + "/api/v1/runs/run1/manifest?target=b:amd64"); resp.StatusCode != 404 {
+		t.Fatalf("no manifest: %d", resp.StatusCode)
+	}
+	if _, err := ParseManifest([]byte("nothex name\n")); err == nil {
+		t.Fatal("malformed manifest accepted")
+	}
+}
