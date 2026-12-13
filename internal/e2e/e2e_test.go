@@ -211,13 +211,13 @@ func (h *harness) loop() *sched.Loop {
 	core := sched.NewCore(h.plan, sched.Config{WorkerGrace: 2 * time.Second})
 	return &sched.Loop{
 		Core: core, Client: h.client(auth.RoleScheduler),
-		Resolve: func(ctx context.Context, arch, key string) ([]string, error) {
+		Resolve: func(ctx context.Context, arch, key string) ([]string, []string, error) {
 			t := h.plan.Targets[indexOf(h.plan, key)]
 			var out []string
 			for _, d := range t.Deps {
 				out = append(out, hash("out:"+h.plan.Targets[d].Key))
 			}
-			return out, nil
+			return out, nil, nil
 		},
 		Publish: func(ctx context.Context, s *snapshot.Snapshot) error {
 			if err := s.Validate(); err != nil {

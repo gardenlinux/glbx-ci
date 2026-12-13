@@ -180,41 +180,44 @@ type ErrResolve struct{ Msg string }
 
 func (e *ErrResolve) Error() string { return e.Msg }
 
-// Inputs returns the exact input blob digests (hex) of key.
-func (r *Resolver) Inputs(ctx context.Context, key string) ([]string, error) {
+// Inputs returns the input blob digests (hex) of key. The set is best
+// effort: unresolved lists the parts glbx could not resolve (e.g. a
+// dependency whose map entry is not visible yet), which blobs then omit.
+func (r *Resolver) Inputs(ctx context.Context, key string) (blobs, unresolved []string, err error) {
 	if strings.ContainsAny(key, "\n\r") {
-		return nil, fmt.Errorf("invalid key %q", key)
+		return nil, nil, fmt.Errorf("invalid key %q", key)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for attempt := 0; ; attempt++ {
 		if r.cmd == nil {
 			if err := r.start(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		blobs, err := r.query(ctx, key)
+		blobs, unresolved, err := r.query(ctx, key)
 		if err == nil {
-			return blobs, nil
+			return blobs, unresolved, nil
 		}
 		var re *ErrResolve
 		if errors.As(err, &re) {
-			return nil, err
+			return nil, nil, err
 		}
 		// Transport failure: the co-process died or misbehaved. Restart once.
 		stderr := r.stderr.String()
 		r.stopLocked()
 		if attempt >= 1 || ctx.Err() != nil {
-			return nil, fmt.Errorf("glbx inputs co-process: %w (%s)", err, lastLines(stderr, 3))
+			return nil, nil, fmt.Errorf("glbx inputs co-process: %w (%s)", err, lastLines(stderr, 3))
 		}
 	}
 }
 
-func (r *Resolver) query(ctx context.Context, key string) ([]string, error) {
+func (r *Resolver) query(ctx context.Context, key string) ([]string, []string, error) {
 	type answer struct {
-		Key   string   `json:"key"`
-		Blobs []string `json:"blobs"`
-		Error string   `json:"error"`
+		Key        string   `json:"key"`
+		Blobs      []string `json:"blobs"`
+		Unresolved []string `json:"unresolved"`
+		Error      string   `json:"error"`
 	}
 	done := make(chan struct{})
 	defer close(done)
@@ -228,21 +231,21 @@ func (r *Resolver) query(ctx context.Context, key string) ([]string, error) {
 		}
 	}()
 	if _, err := io.WriteString(r.stdin, key+"\n"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	line, err := r.out.ReadBytes('\n')
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var a answer
 	if err := json.Unmarshal(line, &a); err != nil {
-		return nil, fmt.Errorf("bad answer: %w", err)
+		return nil, nil, fmt.Errorf("bad answer: %w", err)
 	}
 	if a.Key != key {
-		return nil, fmt.Errorf("answer for %q, asked %q", a.Key, key)
+		return nil, nil, fmt.Errorf("answer for %q, asked %q", a.Key, key)
 	}
 	if a.Error != "" {
-		return nil, &ErrResolve{Msg: a.Error}
+		return nil, nil, &ErrResolve{Msg: a.Error}
 	}
-	return a.Blobs, nil
+	return a.Blobs, a.Unresolved, nil
 }
