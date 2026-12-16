@@ -1415,12 +1415,20 @@
     const phase = kind === "build" ? 0 : 1;
     const word = kind === "build" ? "build" : "rebuild";
     if (node.status === "running") {
+      // A phase's log blob is published before its phase reports success
+      // (the build log with the staged outputs, the rebuild log only during
+      // publish), so a running target's build log is servable as soon as the
+      // build phase succeeded.
+      const ref = details && details.logs ? details.logs[kind] : null;
+      if (kind === "build" && ref && ref.digest && node.phases[0] === "success") {
+        return { state: "log:" + ref.digest, ref };
+      }
       const url =
         details && details.job_url && /^https:\/\//.test(details.job_url) ? details.job_url : "";
       return {
         state: "running:" + url,
         html:
-          "Logs will be available once the build is completed." +
+          `Logs will be available once the ${word} is completed.` +
           (url
             ? ` Live logs can be viewed in the <a href="${escapeHTML(url)}" target="_blank" rel="noopener">GitHub Actions job output</a>.`
             : " Live logs can be viewed in the GitHub Actions job output."),
