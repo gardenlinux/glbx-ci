@@ -1152,11 +1152,19 @@ thead th:nth-child(4) {
   max-height: clamp(54px, 12dvh, 200px);
 }
 
-.modalbody > .log {
+.modalbody > .logwrap {
   flex: 1 1 0;
-  height: auto;
   min-height: 90px;
   margin: 8px 0 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.logwrap > .log {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  margin: 0;
 }
 
 .modalbody > .depgrid {
@@ -1198,4 +1206,98 @@ thead th:nth-child(4) {
   overflow-wrap: anywhere;
   max-height: clamp(40px, 12dvh, 180px);
   overflow: auto;
+}
+
+/* Log search: an overlay in the top right of the log (outside the scrolling
+   viewport, whose content is replaced), styled after a browser find bar. */
+.logwrap {
+  position: relative;
+}
+
+.logsearch {
+  position: absolute;
+  top: 6px;
+  right: 18px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 10px;
+  background: #32302f;
+  border: 1px solid #665c54;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px #0009;
+}
+
+.logsearch[hidden] {
+  display: none;
+}
+
+.logsearch:focus-within {
+  border-color: var(--accent);
+}
+
+.logsearch input {
+  width: 220px;
+  padding: 4px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.logsearch input:focus-visible {
+  outline: none;
+}
+
+.logsearchcount {
+  min-width: 52px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.logsearchsep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: #665c54;
+}
+
+.logsearch button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+}
+
+.logsearch button:hover:not(:disabled) {
+  background: #504945;
+}
+
+.logsearch svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+mark.logmatch {
+  background: #d3869b;
+  color: #1d2021;
+  border-radius: 2px;
+}
+
+mark.logmatch.current {
+  background: #b16286;
+  color: #fbf1c7;
 }

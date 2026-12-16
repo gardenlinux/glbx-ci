@@ -115,13 +115,37 @@
             </button>
           </div>
           <div class="logactions">
+            <button id="logSearch" title="Search the log (Ctrl+F)" disabled>Search</button>
             <button id="logTop">Start</button>
             <button id="logEnd">End</button>
             <button id="logDownload">Download JSON</button>
           </div>
         </div>
-        <div class="log" id="logViewport" tabindex="0" aria-label="Build log">
-          <div class="lognotice">Loading build log…</div>
+        <div class="logwrap">
+          <div class="log" id="logViewport" tabindex="0" aria-label="Build log">
+            <div class="lognotice">Loading build log…</div>
+          </div>
+          <div class="logsearch" id="logSearchBar" role="search" hidden>
+            <input
+              id="logSearchInput"
+              type="text"
+              placeholder="Search log"
+              aria-label="Search log"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <span class="logsearchcount" id="logSearchCount" aria-live="polite"></span>
+            <span class="logsearchsep" aria-hidden="true"></span>
+            <button id="logSearchPrev" title="Previous match (Shift+Enter)" aria-label="Previous match">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 10l4-4 4 4" /></svg>
+            </button>
+            <button id="logSearchNext" title="Next match (Enter)" aria-label="Next match">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+            </button>
+            <button id="logSearchClose" title="Close (Esc)" aria-label="Close search">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+            </button>
+          </div>
         </div>
         <div class="depgrid">
           <div>

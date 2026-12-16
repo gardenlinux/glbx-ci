@@ -1110,6 +1110,7 @@
   let logFrame = 0;
   let logFirst = -1;
   let logLast = -1;
+  let logCharWidth = 7;
 
   const SGR_CLASSES = {
     30: "ansi-black",
@@ -1351,6 +1352,7 @@
       top = viewport.scrollTop + LOG_PAD - (pos - first) * LOG_ROW;
     }
     const fragment = document.createDocumentFragment();
+    let match = firstMatchFrom(first);
     for (let i = first; i < last; i++) {
       const [record, text, style, isFirstLine] = lineAt(currentLog, i);
       const lineElement = document.createElement("div");
@@ -1366,6 +1368,7 @@
       } else {
         lineElement.append(document.createTextNode(text));
       }
+      match = highlightMatches(lineElement, i, match);
       fragment.appendChild(lineElement);
     }
     logWindow.style.top = top + "px";
@@ -1402,7 +1405,8 @@
     element.className = "lognotice" + (className ? " " + className : "");
     element.innerHTML = html;
     viewport.replaceChildren(element);
-    $("logTop").disabled = $("logEnd").disabled = true;
+    $("logTop").disabled = $("logEnd").disabled = $("logSearch").disabled = true;
+    closeSearch(false);
   }
 
   function logURL(node, kind) {
@@ -1545,6 +1549,7 @@
     const measure = document.createElement("canvas").getContext("2d");
     measure.font = getComputedStyle(viewport).font;
     const charWidth = measure.measureText("M").width;
+    logCharWidth = charWidth;
     logSpace = document.createElement("div");
     logSpace.className = "logspace";
     logSpace.style.height = logGeometry(viewport).space + "px";
@@ -1555,11 +1560,349 @@
     viewport.replaceChildren(logSpace);
     viewport.scrollTop = 0;
     viewport.scrollLeft = 0;
-    $("logTop").disabled = $("logEnd").disabled = false;
+    $("logTop").disabled = $("logEnd").disabled = $("logSearch").disabled = false;
     logMetrics.scrollHeight = viewport.scrollHeight;
     logMetrics.lines = log.count;
+    searchLogChanged();
     renderLogWindow();
   }
+
+  // ---------------------------------------------------------------------------
+  // Log search over the whole in-memory log (not just the rendered window).
+  // Typing only edits the query; Enter or the arrows commit it (a new query
+  // rescans the log) and step to the next/previous match relative to the
+  // current match, or to the viewport when that match is out of view. Every
+  // match in rendered rows is highlighted, so manual scrolling shows them too.
+  // Matches are case-insensitive, within one visual line, against the text as
+  // rendered (prefix included, ANSI escapes stripped), so their offsets are
+  // DOM text offsets of the row.
+  const SEARCH_LIMIT = 100000;
+  const search = {
+    open: false,
+    committed: "", // the query the matches belong to
+    log: null, // the log they were computed for
+    lines: new Int32Array(0), // per match, sorted: visual line
+    cols: new Int32Array(0), // per match: offset in the rendered row text
+    count: 0,
+    length: 0, // match length (case-insensitive literal: the query length)
+    capped: false, // SEARCH_LIMIT was reached
+    current: -1, // selected match index
+  };
+
+  // searchText returns the rendered text of visual line i and the offset the
+  // search starts at (continuation lines skip their blank prefix padding).
+  function searchText(log, i) {
+    const recordIndex = log.recOf ? log.recOf[i] : i;
+    const subline = log.subOf ? log.subOf[i] : 0;
+    const record = log.records[recordIndex];
+    const lines = log.splits.get(recordIndex);
+    let text = lines ? lines[subline] : record.msg;
+    if (text.includes("\x1b")) {
+      text = text.replace(CSI_PATTERN, "");
+    }
+    const prefix = logPrefix(record);
+    return subline === 0 ? [prefix + text, 0] : [" ".repeat(prefix.length) + text, prefix.length];
+  }
+
+  function runSearch(query) {
+    const startTime = performance.now();
+    const log = currentLog;
+    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    let lines = new Int32Array(1024);
+    let cols = new Int32Array(1024);
+    let count = 0;
+    let capped = false;
+    outer: for (let i = 0; i < log.count; i++) {
+      const [text, from] = searchText(log, i);
+      pattern.lastIndex = from;
+      let found;
+      while ((found = pattern.exec(text)) !== null) {
+        if (count === SEARCH_LIMIT) {
+          capped = true;
+          break outer;
+        }
+        if (count === lines.length) {
+          const grownLines = new Int32Array(lines.length * 2);
+          const grownCols = new Int32Array(cols.length * 2);
+          grownLines.set(lines);
+          grownCols.set(cols);
+          lines = grownLines;
+          cols = grownCols;
+        }
+        lines[count] = i;
+        cols[count] = found.index;
+        count++;
+      }
+    }
+    Object.assign(search, {
+      committed: query,
+      log,
+      lines: lines.subarray(0, count),
+      cols: cols.subarray(0, count),
+      count,
+      length: query.length,
+      capped,
+      current: -1,
+    });
+    logMetrics.searchMs = Math.round(performance.now() - startTime);
+  }
+
+  function clearMatches() {
+    Object.assign(search, {
+      committed: "",
+      log: null,
+      lines: new Int32Array(0),
+      cols: new Int32Array(0),
+      count: 0,
+      length: 0,
+      capped: false,
+      current: -1,
+    });
+  }
+
+  // lowerBound returns the first match index whose line is >= line.
+  function lowerBound(line) {
+    let low = 0;
+    let high = search.count;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (search.lines[mid] < line) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  function firstMatchFrom(line) {
+    return search.count && search.log === currentLog ? lowerBound(line) : -1;
+  }
+
+  // highlightMatches wraps the matches of row element (visual line) in marks,
+  // starting at match index k; it returns the first match of later lines.
+  function highlightMatches(row, line, k) {
+    if (k < 0 || k >= search.count || search.lines[k] !== line) {
+      return k;
+    }
+    const ranges = [];
+    for (; k < search.count && search.lines[k] === line; k++) {
+      ranges.push([search.cols[k], search.cols[k] + search.length, k === search.current]);
+    }
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) {
+      textNodes.push(walker.currentNode);
+    }
+    let offset = 0;
+    let r = 0;
+    for (const node of textNodes) {
+      const text = node.data;
+      const start = offset;
+      const end = offset + text.length;
+      offset = end;
+      while (r < ranges.length && ranges[r][1] <= start) {
+        r++;
+      }
+      if (r >= ranges.length || ranges[r][0] >= end) {
+        continue;
+      }
+      const fragment = document.createDocumentFragment();
+      let position = start;
+      for (let j = r; j < ranges.length && ranges[j][0] < end; j++) {
+        const from = Math.max(ranges[j][0], start);
+        const to = Math.min(ranges[j][1], end);
+        if (from > position) {
+          fragment.append(text.slice(position - start, from - start));
+        }
+        const mark = document.createElement("mark");
+        mark.className = ranges[j][2] ? "logmatch current" : "logmatch";
+        mark.textContent = text.slice(from - start, to - start);
+        fragment.append(mark);
+        position = to;
+      }
+      if (position < end) {
+        fragment.append(text.slice(position - start));
+      }
+      node.replaceWith(fragment);
+    }
+    return k;
+  }
+
+  // visibleLines returns the [first, last) visual lines in the viewport.
+  function visibleLines() {
+    const viewport = $("logViewport");
+    const count = currentLog.count;
+    const geometry = logGeometry(viewport);
+    if (!geometry.scaled) {
+      return [
+        Math.max(0, Math.floor((viewport.scrollTop - LOG_PAD) / LOG_ROW)),
+        Math.min(count, Math.ceil((viewport.scrollTop + viewport.clientHeight - LOG_PAD) / LOG_ROW)),
+      ];
+    }
+    const rows = Math.max(1, (viewport.clientHeight - 2 * LOG_PAD) / LOG_ROW);
+    const maxScroll = Math.max(1, geometry.space - viewport.clientHeight);
+    const pos = Math.min(1, viewport.scrollTop / maxScroll) * Math.max(0, count - rows);
+    return [Math.floor(pos), Math.min(count, Math.ceil(pos + rows))];
+  }
+
+  // revealMatch scrolls match k into view (vertically centred when it is not
+  // already fully visible, horizontally when its columns are off screen).
+  function revealMatch(k) {
+    const viewport = $("logViewport");
+    const line = search.lines[k];
+    const count = currentLog.count;
+    const geometry = logGeometry(viewport);
+    const [first, last] = visibleLines();
+    if (!geometry.scaled) {
+      const top = LOG_PAD + line * LOG_ROW;
+      if (top < viewport.scrollTop || top + LOG_ROW > viewport.scrollTop + viewport.clientHeight) {
+        viewport.scrollTop = top - (viewport.clientHeight - LOG_ROW) / 2;
+      }
+    } else if (line <= first || line >= last - 1) {
+      // Invert the proportional scroll mapping of the scaled geometry.
+      const rows = Math.max(1, (viewport.clientHeight - 2 * LOG_PAD) / LOG_ROW);
+      const maxScroll = Math.max(1, geometry.space - viewport.clientHeight);
+      const pos = Math.max(0, Math.min(count - rows, line - (rows - 1) / 2));
+      viewport.scrollTop = count > rows ? (pos / (count - rows)) * maxScroll : 0;
+    }
+    const [text] = searchText(currentLog, line);
+    const left = 12 + columnsOf(text.slice(0, search.cols[k])) * logCharWidth;
+    const right = 12 + columnsOf(text.slice(0, search.cols[k] + search.length)) * logCharWidth;
+    if (left < viewport.scrollLeft || right > viewport.scrollLeft + viewport.clientWidth) {
+      viewport.scrollLeft = Math.max(0, left - viewport.clientWidth / 3);
+    }
+  }
+
+  function updateSearchCount() {
+    $("logSearchCount").textContent = search.log
+      ? `${search.current + 1}/${search.count}${search.capped ? "?" : ""}`
+      : "";
+    $("logSearchCount").title = search.capped
+      ? `More than ${SEARCH_LIMIT} matches: only the first ${SEARCH_LIMIT} are shown`
+      : "";
+  }
+
+  function repaintLogWindow() {
+    logFirst = logLast = -1;
+    renderLogWindow();
+  }
+
+  // stepSearch commits the query if it changed and selects the next (+1) or
+  // previous (-1) match, wrapping around.
+  function stepSearch(direction) {
+    if (!currentLog) {
+      return;
+    }
+    const query = $("logSearchInput").value;
+    if (!query) {
+      clearMatches();
+      updateSearchCount();
+      repaintLogWindow();
+      return;
+    }
+    if (query !== search.committed || search.log !== currentLog) {
+      runSearch(query);
+    }
+    if (search.count) {
+      const [first, last] = visibleLines();
+      const line = search.current >= 0 ? search.lines[search.current] : -1;
+      if (search.current >= 0 && line >= first && line < last) {
+        search.current = (search.current + direction + search.count) % search.count;
+      } else if (direction > 0) {
+        const k = lowerBound(first);
+        search.current = k < search.count ? k : 0;
+      } else {
+        const k = lowerBound(last) - 1;
+        search.current = k >= 0 ? k : search.count - 1;
+      }
+      revealMatch(search.current);
+    }
+    updateSearchCount();
+    repaintLogWindow();
+  }
+
+  // searchLogChanged re-runs an open, committed search on a newly shown log.
+  function searchLogChanged() {
+    if (search.open && search.committed) {
+      runSearch(search.committed);
+    } else {
+      clearMatches();
+    }
+    updateSearchCount();
+  }
+
+  function openSearch() {
+    if (!currentLog) {
+      return;
+    }
+    search.open = true;
+    $("logSearchBar").hidden = false;
+    $("logSearchInput").focus();
+    $("logSearchInput").select();
+  }
+
+  // closeSearch hides the overlay and drops the highlights; the query text
+  // stays for the next opening.
+  function closeSearch(refocus) {
+    if (!search.open) {
+      return;
+    }
+    search.open = false;
+    $("logSearchBar").hidden = true;
+    clearMatches();
+    updateSearchCount();
+    if (currentLog) {
+      repaintLogWindow();
+    }
+    if (refocus) {
+      $("logViewport").focus();
+    }
+  }
+
+  $("logSearch").onclick = openSearch;
+  $("logSearchNext").onclick = () => stepSearch(1);
+  $("logSearchPrev").onclick = () => stepSearch(-1);
+  $("logSearchClose").onclick = () => closeSearch(true);
+  $("logSearchInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      stepSearch(event.shiftKey ? -1 : 1);
+    }
+  });
+
+  // Ctrl/Cmd+F opens the log search while a log is shown (the browser's own
+  // find only sees the rendered rows). Esc closes the search, not the
+  // dialog: cancelling the keydown suppresses the dialog's close request.
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!$("modal").open) {
+        return;
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f" &&
+        currentLog
+      ) {
+        event.preventDefault();
+        openSearch();
+      } else if (event.key === "Escape" && search.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSearch(true);
+      }
+    },
+    true,
+  );
+  $("modal").addEventListener("cancel", (event) => {
+    if (search.open) {
+      event.preventDefault();
+      closeSearch(true);
+    }
+  });
 
   $("logViewport").addEventListener("scroll", queueLogWindow, { passive: true });
   new ResizeObserver(queueLogWindow).observe($("logViewport"));
@@ -1588,6 +1931,7 @@
   };
 
   $("modal").addEventListener("close", () => {
+    closeSearch(false);
     currentLogState = "";
     logRequest++;
     if (!pendingKey) {
